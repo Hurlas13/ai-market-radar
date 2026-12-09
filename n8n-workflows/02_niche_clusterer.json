@@ -1,0 +1,330 @@
+{
+  "name": "02 - Niche Clusterer & Opportunity Scorer",
+  "nodes": [
+    {
+      "id": "22222222-2222-4222-8222-222222222201",
+      "name": "Schedule Daily 6:30AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 180],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222209",
+      "name": "Webhook Manual Run",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 420],
+      "webhookId": "22222222-2222-4222-9222-222222222299",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-niche-clusterer",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222202",
+      "name": "Fetch Recent Signals (14d)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "ai_signals",
+        "returnAll": true,
+        "filterType": "manual",
+        "matchType": "anyFilter",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "scraped_at",
+              "condition": "gte",
+              "keyValue": "={{ new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString() }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222203",
+      "name": "Aggregate & Score Niches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [510, 300],
+      "parameters": {
+        "jsCode": "const groups = new Map();\n\nfunction titleCaseFromSlug(slug) {\n  return String(slug || '')\n    .split('-')\n    .filter(Boolean)\n    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))\n    .join(' ');\n}\n\nfor (const item of $input.all()) {\n  const s = item.json;\n  if (!s || !s.niche_slug) continue;\n\n  const slug = String(s.niche_slug).trim();\n  if (!groups.has(slug)) {\n    groups.set(slug, {\n      niche_slug: slug,\n      industries: new Map(),\n      values: [],\n      proofs: [],\n      buildabilities: [],\n      summaries: [],\n      last_seen_at: s.scraped_at || new Date().toISOString()\n    });\n  }\n\n  const g = groups.get(slug);\n  if (s.target_industry) {\n    g.industries.set(s.target_industry, (g.industries.get(s.target_industry) || 0) + 1);\n  }\n  if (s.estimated_value_aud !== null && s.estimated_value_aud !== undefined) {\n    g.values.push(Number(s.estimated_value_aud) || 0);\n  }\n  if (s.proof_score !== null && s.proof_score !== undefined) {\n    g.proofs.push(Number(s.proof_score) || 0);\n  }\n  if (s.ai_buildability !== null && s.ai_buildability !== undefined) {\n    g.buildabilities.push(Number(s.ai_buildability) || 0);\n  }\n  if (s.summary) {\n    g.summaries.push(String(s.summary));\n  }\n  if (s.scraped_at && new Date(s.scraped_at) > new Date(g.last_seen_at)) {\n    g.last_seen_at = s.scraped_at;\n  }\n}\n\nconst avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);\nconst output = [];\n\nfor (const g of groups.values()) {\n  const signal_count = Math.max(1, g.proofs.length || g.values.length || g.summaries.length);\n  const avg_value_aud = Math.round(avg(g.values));\n  const avg_proof_score = Number(avg(g.proofs).toFixed(1));\n  const avg_buildability = Number(avg(g.buildabilities).toFixed(1));\n\n  const opportunity_score = Number(\n    (\n      signal_count * 15 +\n      avg_proof_score * 5 +\n      avg_buildability * 4 +\n      Math.min(avg_value_aud / 100, 20)\n    ).toFixed(1)\n  );\n\n  let topIndustry = 'General SMB';\n  let topCount = 0;\n  for (const [ind, cnt] of g.industries.entries()) {\n    if (cnt > topCount) {\n      topIndustry = ind;\n      topCount = cnt;\n    }\n  }\n\n  output.push({\n    json: {\n      niche_slug: g.niche_slug,\n      display_name: titleCaseFromSlug(g.niche_slug),\n      target_industry: topIndustry,\n      signal_count,\n      avg_value_aud,\n      avg_proof_score,\n      avg_buildability,\n      opportunity_score,\n      route_index: opportunity_score >= 70 ? 0 : 1,\n      recommended_keywords: [g.niche_slug.replace(/-/g, ' ')],\n      sample_summaries: g.summaries.slice(0, 4),\n      last_seen_at: g.last_seen_at\n    }\n  });\n}\n\noutput.sort((a, b) => b.json.opportunity_score - a.json.opportunity_score);\nreturn output;"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222204",
+      "name": "Route High Opportunity (>=70)",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [760, 300],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.route_index }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222205",
+      "name": "Generate Search Keywords (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1040, 180],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You generate concise freelance job-board search queries for high-opportunity AI automation niches. Return ONLY valid JSON: { \"display_name\": string, \"recommended_keywords\": string[] } where recommended_keywords contains exactly 5 targeted search phrases (2-5 words each) suitable for Upwork/freelance RSS feeds."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ niche_slug: $json.niche_slug, target_industry: $json.target_industry, sample_summaries: $json.sample_summaries }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.3,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222206",
+      "name": "Merge Niche Keywords",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 180],
+      "parameters": {
+        "jsCode": "const baseItems = $('Route High Opportunity (>=70)').all(0);\nconst llmItems = $input.all();\nconst merged = [];\n\nfunction stripFences(text) {\n  return String(text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n}\n\nfunction extractJson(raw) {\n  const candidate = raw?.message?.content ?? raw?.choices?.[0]?.message?.content ?? raw?.output?.[0]?.content?.[0]?.text ?? raw?.text ?? raw;\n  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) return candidate;\n  if (typeof candidate === 'string') {\n    try { return JSON.parse(stripFences(candidate)); } catch { return {}; }\n  }\n  return {};\n}\n\nfor (let i = 0; i < llmItems.length; i++) {\n  const base = baseItems[i]?.json || {};\n  const parsed = extractJson(llmItems[i].json);\n\n  const keywords = Array.isArray(parsed.recommended_keywords)\n    ? parsed.recommended_keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 5)\n    : base.recommended_keywords;\n\n  merged.push({\n    json: {\n      niche_slug: base.niche_slug,\n      display_name: String(parsed.display_name || base.display_name),\n      target_industry: base.target_industry,\n      signal_count: base.signal_count,\n      avg_value_aud: base.avg_value_aud,\n      avg_proof_score: base.avg_proof_score,\n      avg_buildability: base.avg_buildability,\n      opportunity_score: base.opportunity_score,\n      recommended_keywords: keywords,\n      last_seen_at: base.last_seen_at\n    }\n  });\n}\n\nreturn merged;"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222207",
+      "name": "Prepare Standard Niche",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 420],
+      "parameters": {
+        "jsCode": "return $input.all().map((item) => {\n  const n = item.json;\n  return {\n    json: {\n      niche_slug: n.niche_slug,\n      display_name: n.display_name,\n      target_industry: n.target_industry,\n      signal_count: n.signal_count,\n      avg_value_aud: n.avg_value_aud,\n      avg_proof_score: n.avg_proof_score,\n      avg_buildability: n.avg_buildability,\n      opportunity_score: n.opportunity_score,\n      recommended_keywords: n.recommended_keywords,\n      last_seen_at: n.last_seen_at\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222210",
+      "name": "Consolidate Niche Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300],
+      "parameters": {
+        "jsCode": "return $input.all().filter((item) => item.json && item.json.niche_slug);"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222211",
+      "name": "Check Existing Niche",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "ai_niches",
+        "limit": 1,
+        "filterType": "manual",
+        "matchType": "anyFilter",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "niche_slug",
+              "condition": "eq",
+              "keyValue": "={{ $json.niche_slug }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222212",
+      "name": "Prepare Upsert Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2020, 300],
+      "parameters": {
+        "jsCode": "const payloads = $('Consolidate Niche Payload').all();\nconst checks = $input.all();\n\nreturn payloads.map((item, i) => {\n  const existing = checks[i]?.json;\n  const exists = Boolean(existing && typeof existing.niche_slug === 'string' && existing.niche_slug.length > 0);\n  return {\n    json: {\n      ...item.json,\n      exists_index: exists ? 0 : 1\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222213",
+      "name": "Route Update vs Insert",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [2260, 300],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json.exists_index }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222214",
+      "name": "Update Existing Niche",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2520, 180],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "ai_niches",
+        "filterType": "manual",
+        "matchType": "anyFilter",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "niche_slug",
+              "condition": "eq",
+              "keyValue": "={{ $json.niche_slug }}"
+            }
+          ]
+        },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "niche_slug,exists_index"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222215",
+      "name": "Insert New Niche",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2520, 420],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "ai_niches",
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "exists_index"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Daily 6:30AM": {
+      "main": [
+        [
+          { "node": "Fetch Recent Signals (14d)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Webhook Manual Run": {
+      "main": [
+        [
+          { "node": "Fetch Recent Signals (14d)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Recent Signals (14d)": {
+      "main": [
+        [
+          { "node": "Aggregate & Score Niches", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Aggregate & Score Niches": {
+      "main": [
+        [
+          { "node": "Route High Opportunity (>=70)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route High Opportunity (>=70)": {
+      "main": [
+        [
+          { "node": "Generate Search Keywords (LLM)", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Prepare Standard Niche", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Search Keywords (LLM)": {
+      "main": [
+        [
+          { "node": "Merge Niche Keywords", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Merge Niche Keywords": {
+      "main": [
+        [
+          { "node": "Consolidate Niche Payload", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Prepare Standard Niche": {
+      "main": [
+        [
+          { "node": "Consolidate Niche Payload", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Consolidate Niche Payload": {
+      "main": [
+        [
+          { "node": "Check Existing Niche", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Existing Niche": {
+      "main": [
+        [
+          { "node": "Prepare Upsert Route", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Prepare Upsert Route": {
+      "main": [
+        [
+          { "node": "Route Update vs Insert", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route Update vs Insert": {
+      "main": [
+        [
+          { "node": "Update Existing Niche", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Insert New Niche", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,270 @@
+{
+  "name": "01 - Market Radar Scraper",
+  "nodes": [
+    {
+      "id": "11111111-1111-4111-8111-111111111101",
+      "name": "Schedule Daily 6AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 180],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111110",
+      "name": "Webhook Manual Run",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 420],
+      "webhookId": "11111111-1111-4111-9111-111111111199",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-market-radar",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111102",
+      "name": "Fetch Reddit Signals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 180],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.reddit.com/r/n8n+automation+SaaS/search.json?q=MRR+OR+client+OR+paid&sort=new&t=week&limit=10",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "AIMarketRadarBot/1.0 (by /u/aimarketradar)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111103",
+      "name": "Fetch Freelance Directory Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 420],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://hn.algolia.com/api/v1/search_by_date?query=AI+agency+clients+revenue&tags=(story,show_hn,comment)&hitsPerPage=6",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "AIMarketRadarBot/1.0"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111104",
+      "name": "Normalize Raw Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300],
+      "parameters": {
+        "jsCode": "const results = [];\nconst seenUrls = new Set();\n\nfunction stripHtml(text) {\n  return String(text || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n}\n\nfunction decodeXml(text) {\n  return String(text || '')\n    .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n    .replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\")\n    .replace(/&#x27;/g, \"'\")\n    .replace(/&#x2F;/g, '/');\n}\n\nfor (const item of $input.all()) {\n  const data = item.json || {};\n  if (data.error) continue;\n\n  // 1) Reddit JSON search payload\n  if (data.data && Array.isArray(data.data.children)) {\n    for (const child of data.data.children) {\n      const post = child.data || {};\n      const permalink = post.permalink ? `https://www.reddit.com${post.permalink}` : post.url;\n      if (!permalink || seenUrls.has(permalink)) continue;\n      seenUrls.add(permalink);\n      results.push({\n        json: {\n          source_platform: 'reddit',\n          source_url: permalink,\n          raw_title: String(post.title || '').slice(0, 300),\n          raw_content: String(post.selftext || post.title || '').slice(0, 3000)\n        }\n      });\n    }\n    continue;\n  }\n\n  // 2) Hacker News Algolia Search API\n  if (Array.isArray(data.hits)) {\n    for (const hit of data.hits) {\n      const title = stripHtml(decodeXml(hit.title || hit.story_title || ''));\n      const content = stripHtml(decodeXml(hit.story_text || hit.comment_text || title));\n      if (!title || title === '[dead]' || !content) continue;\n      const url = hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : '');\n      if (!url || seenUrls.has(url)) continue;\n      seenUrls.add(url);\n      results.push({\n        json: {\n          source_platform: 'indiehackers',\n          source_url: url,\n          raw_title: title.slice(0, 300),\n          raw_content: content.slice(0, 3000)\n        }\n      });\n    }\n    continue;\n  }\n\n  // 3) RSS / XML or JSON directory feed\n  const rawBody = typeof data.data === 'string' ? data.data : (typeof data.body === 'string' ? data.body : '');\n  if (rawBody && rawBody.includes('<item>')) {\n    const itemMatches = rawBody.match(/<item>[\\s\\S]*?<\\/item>/g) || [];\n    for (const block of itemMatches) {\n      const titleMatch = block.match(/<title>([\\s\\S]*?)<\\/title>/i);\n      const linkMatch = block.match(/<link>([\\s\\S]*?)<\\/link>/i);\n      const descMatch = block.match(/<description>([\\s\\S]*?)<\\/description>/i);\n      const url = decodeXml(linkMatch ? linkMatch[1] : '').trim();\n      if (!url || seenUrls.has(url)) continue;\n      seenUrls.add(url);\n      const platform = url.includes('indiehackers') ? 'indiehackers' : (url.includes('upwork') ? 'upwork' : 'indiehackers');\n      results.push({\n        json: {\n          source_platform: platform,\n          source_url: url,\n          raw_title: stripHtml(decodeXml(titleMatch ? titleMatch[1] : '')).slice(0, 300),\n          raw_content: stripHtml(decodeXml(descMatch ? descMatch[1] : '')).slice(0, 3000)\n        }\n      });\n    }\n  } else if (Array.isArray(data.items)) {\n    for (const entry of data.items) {\n      const url = String(entry.url || entry.link || '').trim();\n      if (!url || seenUrls.has(url)) continue;\n      seenUrls.add(url);\n      results.push({\n        json: {\n          source_platform: String(entry.source_platform || 'indiehackers'),\n          source_url: url,\n          raw_title: String(entry.title || '').slice(0, 300),\n          raw_content: String(entry.content || entry.summary || '').slice(0, 3000)\n        }\n      });\n    }\n  }\n}\n\nreturn results;"
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111105",
+      "name": "Check Existing Signal",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [740, 300],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "ai_signals",
+        "returnAll": true
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111106",
+      "name": "Filter Unseen Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 300],
+      "parameters": {
+        "jsCode": "const existingUrls = new Set(\n  $input.all()\n    .map((item) => item.json?.source_url)\n    .filter(Boolean)\n);\n\nconst unseen = [];\nconst seenBatch = new Set();\n\nfor (let r = 0; r < 10; r++) {\n  let items;\n  try {\n    items = $('Normalize Raw Signals').all(0, r);\n  } catch {\n    break;\n  }\n  for (const item of items) {\n    const url = item.json?.source_url;\n    if (!url || seenBatch.has(url) || existingUrls.has(url)) continue;\n    seenBatch.add(url);\n    unseen.push({ json: item.json });\n  }\n}\n\nreturn unseen.slice(0, 5);"
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111107",
+      "name": "Extract Signal Intelligence (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1240, 300],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an AI automation market analyst. Analyze a public post and determine if it is a concrete proof signal of someone getting paid or generating MRR building AI/automation systems for clients. Return ONLY valid JSON with keys: is_valid_signal (boolean), niche_slug (kebab-case string like xero-invoice-ocr), target_industry (string), deliverable_type (string), monetization_model (string), estimated_value_aud (number), proof_score (integer 1-10), ai_buildability (integer 1-10), summary (concise 1-2 sentence summary)."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ platform: $json.source_platform, url: $json.source_url, title: $json.raw_title, content: $json.raw_content }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111108",
+      "name": "Parse & Filter Valid Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 300],
+      "parameters": {
+        "jsCode": "const originals = $('Filter Unseen Signals').all();\nconst llmItems = $input.all();\nconst valid = [];\n\nfunction toKebab(str) {\n  return String(str || 'general-ai-automation')\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 64) || 'general-ai-automation';\n}\n\nfunction clampInt(val, min, max, fallback) {\n  const n = Math.round(Number(val));\n  if (Number.isNaN(n)) return fallback;\n  return Math.max(min, Math.min(max, n));\n}\n\nfunction stripFences(text) {\n  return String(text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n}\n\nfunction extractJson(raw) {\n  const candidate = raw?.message?.content ?? raw?.choices?.[0]?.message?.content ?? raw?.output?.[0]?.content?.[0]?.text ?? raw?.text ?? raw;\n  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) return candidate;\n  if (typeof candidate === 'string') {\n    try { return JSON.parse(stripFences(candidate)); } catch { return null; }\n  }\n  return null;\n}\n\nfor (let i = 0; i < llmItems.length; i++) {\n  const orig = originals[i]?.json || {};\n  const parsed = extractJson(llmItems[i].json);\n\n  if (!parsed || parsed.is_valid_signal !== true) {\n    continue;\n  }\n\n  valid.push({\n    json: {\n      source_platform: orig.source_platform || 'reddit',\n      source_url: orig.source_url,\n      raw_title: orig.raw_title || '',\n      raw_content: orig.raw_content || '',\n      niche_slug: toKebab(parsed.niche_slug),\n      target_industry: String(parsed.target_industry || 'SMB & Agencies'),\n      deliverable_type: String(parsed.deliverable_type || 'n8n Workflow'),\n      monetization_model: String(parsed.monetization_model || 'Project + Retainer'),\n      estimated_value_aud: Math.max(0, Number(parsed.estimated_value_aud) || 1000),\n      proof_score: clampInt(parsed.proof_score, 1, 10, 6),\n      ai_buildability: clampInt(parsed.ai_buildability, 1, 10, 8),\n      summary: String(parsed.summary || orig.raw_title || '')\n    }\n  });\n}\n\nreturn valid;"
+      }
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111109",
+      "name": "Insert Into ai_signals",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1760, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "ai_signals",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "source_platform", "fieldValue": "={{ $json.source_platform }}" },
+            { "fieldId": "source_url", "fieldValue": "={{ $json.source_url }}" },
+            { "fieldId": "raw_title", "fieldValue": "={{ $json.raw_title }}" },
+            { "fieldId": "raw_content", "fieldValue": "={{ $json.raw_content }}" },
+            { "fieldId": "niche_slug", "fieldValue": "={{ $json.niche_slug }}" },
+            { "fieldId": "target_industry", "fieldValue": "={{ $json.target_industry }}" },
+            { "fieldId": "deliverable_type", "fieldValue": "={{ $json.deliverable_type }}" },
+            { "fieldId": "monetization_model", "fieldValue": "={{ $json.monetization_model }}" },
+            { "fieldId": "estimated_value_aud", "fieldValue": "={{ $json.estimated_value_aud }}" },
+            { "fieldId": "proof_score", "fieldValue": "={{ $json.proof_score }}" },
+            { "fieldId": "ai_buildability", "fieldValue": "={{ $json.ai_buildability }}" },
+            { "fieldId": "summary", "fieldValue": "={{ $json.summary }}" }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Daily 6AM": {
+      "main": [
+        [
+          { "node": "Fetch Reddit Signals", "type": "main", "index": 0 },
+          { "node": "Fetch Freelance Directory Feed", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Webhook Manual Run": {
+      "main": [
+        [
+          { "node": "Fetch Reddit Signals", "type": "main", "index": 0 },
+          { "node": "Fetch Freelance Directory Feed", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Reddit Signals": {
+      "main": [
+        [
+          { "node": "Normalize Raw Signals", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Freelance Directory Feed": {
+      "main": [
+        [
+          { "node": "Normalize Raw Signals", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Normalize Raw Signals": {
+      "main": [
+        [
+          { "node": "Check Existing Signal", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Existing Signal": {
+      "main": [
+        [
+          { "node": "Filter Unseen Signals", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Filter Unseen Signals": {
+      "main": [
+        [
+          { "node": "Extract Signal Intelligence (LLM)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Extract Signal Intelligence (LLM)": {
+      "main": [
+        [
+          { "node": "Parse & Filter Valid Signals", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse & Filter Valid Signals": {
+      "main": [
+        [
+          { "node": "Insert Into ai_signals", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

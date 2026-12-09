@@ -1,0 +1,267 @@
+{
+  "name": "03 - Job Scout & Scorer",
+  "nodes": [
+    {
+      "id": "33333333-3333-4333-8333-333333333301",
+      "name": "Schedule Every 30 Mins",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 180],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333311",
+      "name": "Webhook Manual Run",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 420],
+      "webhookId": "33333333-3333-4333-9333-333333333399",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-job-scout",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333302",
+      "name": "Fetch Top Ranked Niches",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "ai_niches",
+        "limit": 5
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333303",
+      "name": "Build Job Feed Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const niches = $input.all()\n  .map((item) => item.json)\n  .filter((n) => n && n.niche_slug)\n  .sort((a, b) => Number(b.opportunity_score || 0) - Number(a.opportunity_score || 0))\n  .slice(0, 5);\n\nconst feeds = [\n  {\n    platform: 'hackernews',\n    subreddit: null,\n    source_label: 'hn-seeking-freelancer',\n    feed_url: 'https://hn.algolia.com/api/v1/search_by_date?tags=comment&query=%22SEEKING%20FREELANCER%22&advancedSyntax=true&hitsPerPage=50'\n  },\n  {\n    platform: 'reddit',\n    subreddit: 'forhire',\n    source_label: 'reddit-forhire',\n    feed_url: 'https://www.reddit.com/r/forhire/search.json?q=title%3A%22%5BHiring%5D%22+(AI+OR+automation+OR+n8n+OR+workflow+OR+bot+OR+API)&restrict_sr=1&sort=new&limit=15'\n  },\n  {\n    platform: 'reddit',\n    subreddit: 'n8n',\n    source_label: 'reddit-n8n',\n    feed_url: 'https://www.reddit.com/r/n8n/new.json?limit=15'\n  },\n  {\n    platform: 'reddit',\n    subreddit: 'automate',\n    source_label: 'reddit-automate',\n    feed_url: 'https://www.reddit.com/r/automate/new.json?limit=15'\n  }\n];\n\nreturn feeds.map((feed) => ({\n  json: {\n    ...feed,\n    top_niche_slugs: niches.map((n) => n.niche_slug)\n  }\n}));"
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333304",
+      "name": "Fetch Job Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.feed_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "ai-job-hunter-scout/1.0 (freelance automation lead monitor)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333305",
+      "name": "Parse Job Feed & Dedupe Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 300],
+      "parameters": {
+        "jsCode": "const queryItems = $('Build Job Feed Queries').all();\nconst niches = $('Fetch Top Ranked Niches').all()\n  .map((item) => item.json)\n  .filter((n) => n && n.niche_slug)\n  .sort((a, b) => Number(b.opportunity_score || 0) - Number(a.opportunity_score || 0));\nconst feedResponses = $input.all();\nconst seen = new Set();\nconst jobs = [];\n\nfunction decodeXml(text) {\n  return String(text || '')\n    .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n    .replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\")\n    .replace(/&#x27;/g, \"'\")\n    .replace(/&#x2F;/g, '/');\n}\n\nfunction stripHtml(text) {\n  return String(text || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n}\n\nfunction matchNicheSlug(text) {\n  const lower = String(text || '').toLowerCase();\n  for (const niche of niches) {\n    const kws = Array.isArray(niche.recommended_keywords) ? niche.recommended_keywords : [];\n    for (const kw of kws) {\n      const cleanKw = String(kw || '').trim().toLowerCase();\n      if (cleanKw && lower.includes(cleanKw)) return niche.niche_slug;\n    }\n  }\n  for (const niche of niches) {\n    const tokens = [niche.display_name, ...(Array.isArray(niche.recommended_keywords) ? niche.recommended_keywords : [])]\n      .join(' ')\n      .toLowerCase()\n      .split(/[^a-z0-9]+/)\n      .filter((t) => t.length >= 4 && !['automation', 'workflow', 'workflows', 'with', 'from', 'into'].includes(t));\n    if (tokens.some((tok) => lower.includes(tok))) return niche.niche_slug;\n  }\n  return null;\n}\n\nconst aiKeywordRe = /\\b(n8n|automation|automate|automating|ai|llm|workflow|workflows|agent|agents|crm|api|apis|scraping|scraper|chatbot|integration|integrations|zapier|make\\.com|webhook|pipeline)\\b/i;\nconst hnSeekingHeaderRe = /^seeking\\s+freelancer\\b/i;\nconst forHireOrResumeRe = /\\b(for\\s+hire|\\[for\\s+hire\\]|seeking\\s+work|open\\s+to\\s+work|available\\s+for\\s+(hire|freelance|contract)|willing\\s+to\\s+relocate|r[eé]sum[eé]\\s*\\/\\s*cv|my\\s+resume)\\b/i;\nconst redditHiringIntentRe = /\\b(\\[hiring\\]|hiring|looking\\s+to\\s+hire|need\\s+someone\\s+to\\s+build|paid|budget|\\$\\d+|freelancer|contractor|consultant)\\b/i;\n\nfor (let i = 0; i < feedResponses.length; i++) {\n  const queryMeta = queryItems[i]?.json || {};\n  const payload = feedResponses[i]?.json || {};\n  if (payload.error) continue;\n\n  if (Array.isArray(payload.hits)) {\n    for (const hit of payload.hits) {\n      const rawComment = String(hit.comment_text || '');\n      if (!rawComment) continue;\n      const rawFirstLine = rawComment.split(/<p>|\\r?\\n/i)[0] || rawComment;\n      const firstLine = stripHtml(decodeXml(rawFirstLine));\n      const description = stripHtml(decodeXml(rawComment));\n      if (!hnSeekingHeaderRe.test(description)) continue;\n      if (forHireOrResumeRe.test(description)) continue;\n      if (!aiKeywordRe.test(description)) continue;\n      const source_url = hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : '';\n      if (!source_url || seen.has(source_url)) continue;\n      seen.add(source_url);\n      const title = (firstLine || description).slice(0, 260);\n      jobs.push({\n        json: {\n          niche_slug: matchNicheSlug(`${title} ${description}`),\n          title,\n          description: description.slice(0, 3000),\n          source_url,\n          platform: 'hackernews',\n          posted_at: hit.created_at || new Date().toISOString()\n        }\n      });\n    }\n    continue;\n  }\n\n  const children = payload.data && Array.isArray(payload.data.children) ? payload.data.children : null;\n  if (children) {\n    for (const child of children) {\n      const post = child?.data;\n      if (!post) continue;\n      const title = stripHtml(decodeXml(post.title || ''));\n      const selftext = stripHtml(decodeXml(post.selftext || ''));\n      if (!title) continue;\n      if (forHireOrResumeRe.test(title) || forHireOrResumeRe.test(selftext.slice(0, 200))) continue;\n      const combined = `${title} ${selftext}`;\n      if (queryMeta.subreddit === 'forhire') {\n        if (!/\\[hiring\\]|\\bhiring\\b/i.test(title) || !aiKeywordRe.test(combined)) continue;\n      } else {\n        if (!redditHiringIntentRe.test(combined) || !aiKeywordRe.test(combined)) continue;\n      }\n      const source_url = post.permalink ? `https://www.reddit.com${post.permalink}` : String(post.url || '').trim();\n      if (!source_url || seen.has(source_url)) continue;\n      seen.add(source_url);\n      jobs.push({\n        json: {\n          niche_slug: matchNicheSlug(combined),\n          title: title.slice(0, 260),\n          description: (selftext || title).slice(0, 3000),\n          source_url,\n          platform: 'reddit',\n          posted_at: post.created_utc ? new Date(post.created_utc * 1000).toISOString() : new Date().toISOString()\n        }\n      });\n    }\n  }\n}\n\nreturn jobs;"
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333306",
+      "name": "Check Existing Job URL",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1200, 300],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "jobs",
+        "returnAll": true
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333307",
+      "name": "Filter Unseen Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1440, 300],
+      "parameters": {
+        "jsCode": "const existingUrls = new Set(\n  $input.all()\n    .map((item) => item.json?.source_url)\n    .filter(Boolean)\n);\nconst candidates = $('Parse Job Feed & Dedupe Batch').all();\nconst nonBuyerTitleRe = /^\\[?(show hn|launch hn|tell hn)\\b/i;\nconst jobSeekerRe = /\\b(for hire|open to work|available for (hire|freelance|contract)|my resume|resume review|looking for (a|an)?\\s*[\\w\\s/-]{0,30}(role|gig|job|position)|seeking (a|an)?\\s*[\\w\\s/-]{0,30}(role|job|position))\\b/i;\nconst unseen = [];\n\nfor (const item of candidates) {\n  const c = item.json;\n  if (!c || !c.source_url || !c.title || existingUrls.has(c.source_url)) {\n    continue;\n  }\n  const combined = `${c.title} ${c.description || ''}`;\n  if (nonBuyerTitleRe.test(c.title.trim()) || jobSeekerRe.test(combined)) {\n    continue;\n  }\n  unseen.push({ json: c });\n}\n\nreturn unseen.slice(0, 8);"
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333308",
+      "name": "Score Job & Draft Proposal (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1680, 300],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a strict freelance AI automation and consulting deal gatekeeper and pitch writer. Evaluate each hiring thread post (HN SEEKING FREELANCER or Reddit [Hiring]) for suitability for a solo AI automation & workflow consultant building n8n workflows, API/CRM integrations, data scraping pipelines, chatbots, and AI agents. Immediately score 0 and drop (set is_buyer_lead = false, win_score = 0, ai_solvability = 0, budget_aud = 0, and draft_proposal = \"\") ANY post that is: (1) a product launch, showcase, or announcement (Show HN, Launch HN, Tell HN, open-source repo promo, SaaS launch, tutorial, or general discussion), (2) another freelancer/engineer advertising themselves (\"for hire\", \"seeking work\", \"open to work\", resume/CV/portfolio posts), (3) consumer hardware or customer-support complaints, or (4) purely on-site/full-time non-automation roles unrelated to AI, workflows, integrations, APIs, scraping, or software delivery. Set is_buyer_lead = true and score win_score >= 70 and ai_solvability >= 80 when a business, founder, or team is actively seeking a freelancer/contractor to build an AI, automation, workflow, CRM/API integration, scraper, or backend integration with concrete, AI-solvable scope. Return ONLY valid JSON with keys: is_buyer_lead (boolean), win_score (integer 0-100), ai_solvability (integer 0-100), budget_aud (number estimated in AUD), reasoning (exactly 2 crisp sentences explaining why it passed or was rejected), and draft_proposal (punchy, direct 3-4 sentence proposal tailored to the brief—or empty string if rejected). CRITICAL: write draft_proposal in first-person solo-builder voice using I / my (e.g. I can build this..., my n8n setup...). Never use we, our team, our agency, or us — you are a solo AI automation engineer contracting directly with the client."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ niche_slug: $json.niche_slug, platform: $json.platform, posted_at: $json.posted_at, title: $json.title, description: $json.description, source_url: $json.source_url }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.1,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333309",
+      "name": "Filter Qualified Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1940, 300],
+      "parameters": {
+        "jsCode": "const originals = $('Filter Unseen Jobs').all();\nconst llmItems = $input.all();\nconst qualified = [];\n\nfunction clampInt(val, min, max, fallback) {\n  const n = Math.round(Number(val));\n  if (Number.isNaN(n)) return fallback;\n  return Math.max(min, Math.min(max, n));\n}\n\nfunction stripFences(text) {\n  return String(text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n}\n\nfunction extractJson(raw) {\n  const candidate = raw?.message?.content ?? raw?.choices?.[0]?.message?.content ?? raw?.output?.[0]?.content?.[0]?.text ?? raw?.text ?? raw;\n  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) return candidate;\n  if (typeof candidate === 'string') {\n    try { return JSON.parse(stripFences(candidate)); } catch { return null; }\n  }\n  return null;\n}\n\nfor (let i = 0; i < llmItems.length; i++) {\n  const orig = originals[i]?.json || {};\n  const parsed = extractJson(llmItems[i].json);\n  if (!parsed || parsed.is_buyer_lead !== true) continue;\n\n  const win_score = clampInt(parsed.win_score, 0, 100, 0);\n  const ai_solvability = clampInt(parsed.ai_solvability, 0, 100, 0);\n\n  if (win_score < 70 || ai_solvability < 80) {\n    continue;\n  }\n\n  qualified.push({\n    json: {\n      niche_slug: orig.niche_slug || null,\n      source_url: orig.source_url,\n      title: orig.title,\n      description: orig.description || '',\n      budget_aud: Math.max(0, Number(parsed.budget_aud) || 850),\n      win_score,\n      ai_solvability,\n      reasoning: String(parsed.reasoning || ''),\n      status: 'new',\n      draft_proposal: String(parsed.draft_proposal || '')\n    }\n  });\n}\n\nreturn qualified;"
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333310",
+      "name": "Insert Qualified Jobs",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2200, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "jobs",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "niche_slug", "fieldValue": "={{ $json.niche_slug }}" },
+            { "fieldId": "source_url", "fieldValue": "={{ $json.source_url }}" },
+            { "fieldId": "title", "fieldValue": "={{ $json.title }}" },
+            { "fieldId": "description", "fieldValue": "={{ $json.description }}" },
+            { "fieldId": "budget_aud", "fieldValue": "={{ $json.budget_aud }}" },
+            { "fieldId": "win_score", "fieldValue": "={{ $json.win_score }}" },
+            { "fieldId": "ai_solvability", "fieldValue": "={{ $json.ai_solvability }}" },
+            { "fieldId": "reasoning", "fieldValue": "={{ $json.reasoning }}" },
+            { "fieldId": "status", "fieldValue": "={{ $json.status }}" },
+            { "fieldId": "draft_proposal", "fieldValue": "={{ $json.draft_proposal }}" }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Every 30 Mins": {
+      "main": [
+        [
+          { "node": "Fetch Top Ranked Niches", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Webhook Manual Run": {
+      "main": [
+        [
+          { "node": "Fetch Top Ranked Niches", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Top Ranked Niches": {
+      "main": [
+        [
+          { "node": "Build Job Feed Queries", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Build Job Feed Queries": {
+      "main": [
+        [
+          { "node": "Fetch Job Feed", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Job Feed": {
+      "main": [
+        [
+          { "node": "Parse Job Feed & Dedupe Batch", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Job Feed & Dedupe Batch": {
+      "main": [
+        [
+          { "node": "Check Existing Job URL", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Existing Job URL": {
+      "main": [
+        [
+          { "node": "Filter Unseen Jobs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Filter Unseen Jobs": {
+      "main": [
+        [
+          { "node": "Score Job & Draft Proposal (LLM)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Score Job & Draft Proposal (LLM)": {
+      "main": [
+        [
+          { "node": "Filter Qualified Leads", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Filter Qualified Leads": {
+      "main": [
+        [
+          { "node": "Insert Qualified Jobs", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

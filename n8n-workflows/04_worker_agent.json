@@ -1,0 +1,303 @@
+{
+  "name": "04 - Autonomous Worker Agent",
+  "nodes": [
+    {
+      "id": "44444444-4444-4444-8444-444444444401",
+      "name": "Webhook Start Job",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "44444444-4444-4444-9444-444444444499",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "start-job",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444402",
+      "name": "Fetch Job Details",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "tableId": "jobs",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "keyValue": "={{ $json.body?.job_id || $json.job_id }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444403",
+      "name": "Lock Job Status (in_progress)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [480, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "jobs",
+        "filterType": "manual",
+        "matchType": "anyFilter",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "in_progress"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444404",
+      "name": "Classify Deliverable Track",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300],
+      "parameters": {
+        "jsCode": "const job = $('Fetch Job Details').first().json;\nconst text = `${job.title || ''} ${job.description || ''} ${job.niche_slug || ''}`.toLowerCase();\n\nlet deliverable_track = 'copy_research';\nlet track_index = 2;\n\nif (/n8n|make\\.com|zapier|webhook|twilio|xero|hubspot|workflow|crm|ocr/.test(text)) {\n  deliverable_track = 'n8n_workflow';\n  track_index = 0;\n} else if (/script|python|typescript|next\\.js|api|scraper|bot|supabase|react|code/.test(text)) {\n  deliverable_track = 'code_scaffold';\n  track_index = 1;\n}\n\nreturn [{\n  json: {\n    ...job,\n    deliverable_track,\n    track_index\n  }\n}];"
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444405",
+      "name": "Route By Deliverable Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [960, 300],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.track_index }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444406",
+      "name": "Generate n8n Workflow Asset (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1260, 120],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a senior n8n solutions architect. Generate a complete, importable n8n workflow JSON and setup checklist for the won client job. Return ONLY valid JSON with keys: summary (string), setup_steps (array of clear steps), client_handoff_message (string), and n8n_workflow_json (valid n8n workflow object with name, nodes, connections, active: false, settings: { executionOrder: 'v1' })."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ title: $json.title, description: $json.description, proposal: $json.draft_proposal }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444407",
+      "name": "Generate Code Scaffold (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1260, 300],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a principal software engineer. Generate a clean, production-ready code scaffold for the won client job. Return ONLY valid JSON with keys: summary (string), setup_steps (array of strings), client_handoff_message (string), and files (array of { path: string, language: string, content: string })."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ title: $json.title, description: $json.description, proposal: $json.draft_proposal }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444408",
+      "name": "Generate Copy & Research Pack (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [1260, 480],
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "qwen2.5-coder:14b"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an AI strategy & operations consultant. Generate a comprehensive first-draft deliverable pack for the won client job. Return ONLY valid JSON with keys: summary (string), setup_steps (array of strings), client_handoff_message (string), and document_markdown (string containing the complete deliverable)."
+            },
+            {
+              "role": "user",
+              "content": "={{ JSON.stringify({ title: $json.title, description: $json.description, proposal: $json.draft_proposal }) }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.3,
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444409",
+      "name": "Package Deliverable Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300],
+      "parameters": {
+        "jsCode": "const job = $('Classify Deliverable Track').first().json;\nconst raw = $input.first().json || {};\n\nfunction stripFences(text) {\n  return String(text || '')\n    .trim()\n    .replace(/^```(?:json)?\\s*/i, '')\n    .replace(/\\s*```$/i, '')\n    .trim();\n}\n\nfunction extractPayload(input) {\n  const candidate =\n    input?.message?.content ??\n    input?.choices?.[0]?.message?.content ??\n    input?.output?.[0]?.content?.[0]?.text ??\n    input?.text ??\n    input;\n\n  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {\n    return candidate;\n  }\n  if (typeof candidate === 'string') {\n    try {\n      return JSON.parse(stripFences(candidate));\n    } catch {\n      return { summary: candidate };\n    }\n  }\n  return {};\n}\n\nconst parsed = extractPayload(raw);\n\nconst deliverable_output = {\n  deliverable_type: job.deliverable_track,\n  summary: parsed.summary || `Generated deliverable for ${job.title}`,\n  setup_steps: Array.isArray(parsed.setup_steps) ? parsed.setup_steps : [],\n  client_handoff_message: parsed.client_handoff_message || '',\n  ...(parsed.n8n_workflow_json ? { n8n_workflow_json: parsed.n8n_workflow_json } : {}),\n  ...(Array.isArray(parsed.files) ? { files: parsed.files } : {}),\n  ...(parsed.document_markdown ? { document_markdown: parsed.document_markdown } : {}),\n  generated_at: new Date().toISOString()\n};\n\nreturn [{\n  json: {\n    job_id: job.id,\n    deliverable_output,\n    status: 'review_ready'\n  }\n}];"
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444410",
+      "name": "Stage Deliverable & Mark Review Ready",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1800, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "tableId": "jobs",
+        "filterType": "manual",
+        "matchType": "anyFilter",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.job_id }}"
+            }
+          ]
+        },
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": "job_id"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Start Job": {
+      "main": [
+        [
+          { "node": "Fetch Job Details", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Job Details": {
+      "main": [
+        [
+          { "node": "Lock Job Status (in_progress)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Lock Job Status (in_progress)": {
+      "main": [
+        [
+          { "node": "Classify Deliverable Track", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Classify Deliverable Track": {
+      "main": [
+        [
+          { "node": "Route By Deliverable Type", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route By Deliverable Type": {
+      "main": [
+        [
+          { "node": "Generate n8n Workflow Asset (LLM)", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Generate Code Scaffold (LLM)", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Generate Copy & Research Pack (LLM)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate n8n Workflow Asset (LLM)": {
+      "main": [
+        [
+          { "node": "Package Deliverable Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Code Scaffold (LLM)": {
+      "main": [
+        [
+          { "node": "Package Deliverable Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Copy & Research Pack (LLM)": {
+      "main": [
+        [
+          { "node": "Package Deliverable Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Package Deliverable Output": {
+      "main": [
+        [
+          { "node": "Stage Deliverable & Mark Review Ready", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
