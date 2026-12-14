@@ -32,3 +32,7 @@ _ARCHIVE/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# desktop app launcher browser profile and logs
+.app-profile/
+logs/

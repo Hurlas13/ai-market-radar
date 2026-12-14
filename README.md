@@ -4,7 +4,23 @@
 
 A Next.js (App Router) command center that ingests public AI-revenue signals, scores freelance leads with an LLM (`Win Score` + `AI Solvability`), lets you draft human-in-the-loop proposals, and triggers an n8n worker agent the moment you mark a deal **Won** — shipping full-stack n8n + Supabase + LLM deliverables in 24–48 hour cycles.
 
-Built as the public showcase for my **Founding AI Engineer (Contract-to-Hire)** application to **Tiger Tracks** — a full-stack LLM + external API + database app running locally at `http://localhost:3000/`.
+Built for solo AI automation builders and technical founders who want to ship full-stack LLM + external API + database tools in 24–48 hour cycles. Import the n8n workflow JSONs, load the Supabase schema, and extend the Next.js dashboard to scrape your own markets, score your own leads, and trigger your own delivery agents.
+
+## Contributing
+
+We welcome contributions! See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to fork, run local checks, and submit pull requests.
+
+## Roadmap
+
+Upcoming open-source improvements:
+
+- Additional job board scrapers (LinkedIn, Indeed, Wellfound) in `n8n-workflows/`
+- Slack & Discord webhook alerts for new qualified leads
+- Multi-LLM fallback routing across OpenAI / Anthropic / local models
+- Supabase migration files under `supabase/migrations/`
+- Enhanced Next.js dashboard components and charts
+
+---
 
 ---
 
@@ -85,7 +101,7 @@ flowchart LR
 
 ### 1. Clone & install
 ```powershell
-git clone https://github.com/Damo_hurley92/ai-market-radar.git
+git clone https://github.com/Hurlas13/ai-market-radar.git
 cd ai-market-radar
 npm install
 ```
