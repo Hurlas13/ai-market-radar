@@ -36,3 +36,10 @@ next-env.d.ts
 # desktop app launcher browser profile and logs
 .app-profile/
 logs/
+
+# local machine-specific launcher scripts (hardcoded D:\ paths)
+launch-app.ps1
+launch-app.vbs
+
+# OpenCode agent workspace files
+.agents/
